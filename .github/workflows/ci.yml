@@ -1,0 +1,108 @@
+# CI: gates PRs into master (and pushes to master) on a site sanity check.
+# Checks that vela-health-claim-checker.html exists, is not empty, parses with
+# Python's html.parser (run in isolated mode, so repository files cannot shadow
+# standard-library modules), contains <html> and <body> elements, and that each
+# inline <script> passes a JavaScript syntax check (node --check) when Node is
+# available. No browser tests. Does not deploy anything; GitHub Pages publishes
+# from master.
+# The job name "site-check" is used as a required status check. Keep it stable.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# Superseded PR runs are cancelled. Pushes to master get a unique group
+# (run_id), so they are never cancelled or replaced while queued.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  site-check:
+    name: site-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Uses the runner's preinstalled python3 and node; no setup action needed.
+      - name: Check vela-health-claim-checker.html structure and inline script syntax
+        run: |
+          set -euo pipefail
+          test -f vela-health-claim-checker.html || { echo "::error::vela-health-claim-checker.html is missing"; exit 1; }
+          scripts="$RUNNER_TEMP/inline-scripts"
+          rm -rf "$scripts"
+          mkdir -p "$scripts"
+          python3 -I - "$scripts" <<'PY'
+          import sys
+          from html.parser import HTMLParser
+
+          JS_TYPES = {"", "text/javascript", "application/javascript", "module"}
+
+          class Checker(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=False)
+                  self.tags = set()
+                  self.scripts = []
+                  self.current = None
+
+              def handle_starttag(self, tag, attrs):
+                  self.tags.add(tag)
+                  if tag == "script":
+                      a = dict(attrs)
+                      kind = (a.get("type") or "").strip().lower()
+                      if a.get("src") is None and kind in JS_TYPES:
+                          self.current = {"module": kind == "module", "body": []}
+
+              def handle_endtag(self, tag):
+                  if tag == "script" and self.current is not None:
+                      self.scripts.append(self.current)
+                      self.current = None
+
+              def handle_data(self, data):
+                  if self.current is not None:
+                      self.current["body"].append(data)
+
+          path = "vela-health-claim-checker.html"
+          with open(path, encoding="utf-8") as f:
+              source = f.read()
+          errors = []
+          if not source.strip():
+              errors.append(f"{path} is empty")
+          parser = Checker()
+          parser.feed(source)
+          parser.close()
+          if parser.current is not None:
+              errors.append(f"{path} has an unterminated <script> element")
+          for tag in ("html", "body"):
+              if tag not in parser.tags:
+                  errors.append(f"{path} has no <{tag}> element")
+          for e in errors:
+              print(f"::error::{e}")
+          if errors:
+              sys.exit(1)
+          for n, s in enumerate(parser.scripts, 1):
+              ext = "mjs" if s["module"] else "js"
+              with open(f"{sys.argv[1]}/script-{n}.{ext}", "w", encoding="utf-8") as out:
+                  out.write("".join(s["body"]))
+          print(f"{path} parsed OK ({len(source)} chars, {len(parser.scripts)} inline script(s))")
+          PY
+          if command -v node >/dev/null 2>&1; then
+            shopt -s nullglob
+            for f in "$scripts"/*.js "$scripts"/*.mjs; do
+              node --check "$f" || { echo "::error::JavaScript syntax error in inline script $(basename "$f")"; exit 1; }
+            done
+            echo "Inline script syntax OK (node $(node --version))"
+          else
+            echo "::warning::node not found; skipped inline script syntax check"
+          fi
