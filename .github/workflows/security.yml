@@ -1,4 +1,6 @@
-# Security checks: gates PRs into master (and pushes to master) on a secret scan.
+# Security checks: gates PRs into master or main (and pushes to them) on a
+# secret scan. Both branch names are listed so the checks keep running if the
+# default branch is renamed.
 # gitleaks runs five times and the job fails on any finding from any scan:
 #   1. History: every commit reachable from the checked-out revision, with
 #      --text (so .gitattributes cannot hide files by marking them binary) and
@@ -32,14 +34,14 @@ name: Security checks
 
 on:
   pull_request:
-    branches: [master]
+    branches: [master, main]
   push:
-    branches: [master]
+    branches: [master, main]
 
 permissions:
   contents: read
 
-# Superseded PR runs are cancelled. Pushes to master get a unique group
+# Superseded PR runs are cancelled. Pushes get a unique group
 # (run_id), so they are never cancelled or replaced while queued.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
