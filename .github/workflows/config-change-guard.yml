@@ -1,0 +1,96 @@
+# Config change guard.
+# Flags any PR that touches GitHub workflows or actions, package or lock files,
+# build config (astro, next, vite, tsconfig and similar), hosting config
+# (vercel, firebase, wrangler, _headers, .htaccess), deploy or publish scripts,
+# Worker, Cloud Run, or API route code. When it finds one, the PR body must have
+# a "## Sensitive changes" section that explains the change (at least 80
+# characters), or the check fails. Dependabot PRs pass when they carry their
+# usual descriptive body. The list of flagged files goes to the job summary so
+# the Codex security pass can review each one by name.
+#
+# Why pull_request_target: it always runs the copy of this file on the default
+# branch, so a PR cannot weaken or delete this check for itself. It is safe here
+# because the job never checks out or runs PR code. It only reads the PR file
+# list and body through the API with a read-only token, and the body is passed
+# through an environment variable, never pasted into the script.
+#
+# The job name "config-change-guard" is a required status check. Keep it stable.
+
+name: Config change guard
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: config-change-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  config-change-guard:
+    name: config-change-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check sensitive files and PR explanation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          files="${FILES_FILE:-$RUNNER_TEMP/pr-files.txt}"
+          if [ -z "${FILES_FILE:-}" ]; then
+            gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" \
+              --jq '.[] | .filename, (.previous_filename // empty)' > "$files"
+          fi
+          pattern='^\.github/'
+          pattern+='|(^|/)package\.json$|(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?)$|(^|/)\.(npmrc|nvmrc|node-version|yarnrc(\.yml)?)$'
+          pattern+='|(^|/)(astro|next|vite|vitest|svelte|nuxt|tailwind|postcss|eslint|webpack|rollup|playwright)\.config\.[cm]?[jt]s$|(^|/)tsconfig[^/]*\.json$'
+          pattern+='|(^|/)(vercel|firebase|netlify)\.json$|(^|/)\.firebaserc$|(^|/)wrangler\.(toml|json|jsonc)$|(^|/)(_headers|_redirects|\.htaccess|CNAME|Dockerfile)$|(^|/)requirements[^/]*\.txt$'
+          pattern+='|^workers?/|^cloud-run/|^functions/|(^|/)(app|pages)/api/|(^|/)middleware\.[cm]?[jt]s$'
+          pattern+='|(^|/)[^/]*(deploy|publish|release)[^/]*$'
+          flagged=$(grep -E "$pattern" "$files" | sort -u || true)
+          if [ -z "$flagged" ]; then
+            echo "No workflow, package, build, deploy, or Worker files changed. Nothing to explain."
+            exit 0
+          fi
+          echo "Sensitive files in this PR:"
+          printf '%s\n' "$flagged" | sed 's/^/  - /'
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            {
+              echo "### Sensitive files in this PR"
+              echo
+              printf '%s\n' "$flagged" | sed 's/^/- /'
+              echo
+              echo "The Codex security pass for this PR must name and review each file above."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          body=$(printf '%s' "${PR_BODY:-}" | tr -d '\r')
+          if [ "${PR_AUTHOR:-}" = "dependabot[bot]" ]; then
+            # Dependabot bodies describe the bump and link release notes. Require one to exist.
+            n=$(printf '%s' "$body" | tr -d '[:space:]' | wc -c)
+            if [ "$n" -ge 40 ]; then
+              echo "Dependabot PR with a descriptive body. OK."
+              exit 0
+            fi
+            echo "::error::This Dependabot PR has an empty or very short body. Recreate it with '@dependabot recreate'."
+            exit 1
+          fi
+          section=$(printf '%s\n' "$body" | awk '
+            { l = tolower($0) }
+            l ~ /^#+[ \t]*sensitive changes/ { f = 1; next }
+            f && l ~ /^#+[ \t]/ { exit }
+            f { print }' | sed -e 's/<!--.*-->//g')
+          n=$(printf '%s' "$section" | tr -d '[:space:]' | wc -c)
+          if [ "$n" -lt 80 ]; then
+            echo "::error::This PR changes workflow, package, build, deploy, or Worker files (listed above). Add a '## Sensitive changes' section to the PR body that explains what changed in each of those files and why, in at least 80 characters. Editing the PR body reruns this check."
+            exit 1
+          fi
+          echo "The PR body explains the sensitive changes ($n characters). OK."
