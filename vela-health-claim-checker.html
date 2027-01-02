@@ -1299,7 +1299,7 @@ function showLegacyResult(claim) {
 function showLegacyNotFound(code) {
   const errRef = Math.floor(Math.random() * 90000 + 10000);
   document.getElementById('legacyTable').innerHTML = `
-    <tr><td>Claim Reference Code</td><td>${code}</td></tr>
+    <tr><td>Claim Reference Code</td><td>${escHtml(code)}</td></tr>
     <tr><td>System Status</td><td>RECORD_NOT_FOUND</td></tr>
     <tr><td>Error Code</td><td>ERR-404-NORECORD</td></tr>
     <tr><td>Error Reference</td><td>ERR-404-${errRef}</td></tr>
